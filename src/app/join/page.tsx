@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState, Suspense } from "react";
+import { useMemo, useRef, useState, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { z } from "zod";
 import { decodeData, getOrCreateVoterId } from "@/lib/utils";
 import { usePeerConnection } from "@/hooks/usePeerConnection";
+import { useIsClient } from "@/hooks/useIsClient";
 import { PollType } from "@/lib/store";
 import { CheckCircle2, AlertTriangle, Loader2, Send, Lock, Pause } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
@@ -33,12 +34,25 @@ interface JoinQuestion {
     c: { i: string; l: string }[];
 }
 
+function parseJoinData(dataB64: string | null): { poll: JoinQuestion | null; error: string } {
+    if (!dataB64) return { poll: null, error: "No poll data found in URL." };
+    const parsed = joinQuestionSchema.safeParse(decodeData<unknown>(dataB64));
+    if (!parsed.success) return { poll: null, error: "Invalid poll data." };
+    // If it's an older payload without 't', default to single-choice
+    return { poll: { t: 'single-choice', ...parsed.data } as JoinQuestion, error: "" };
+}
+
+function createLocalEmoji(emoji: string) {
+    return { id: Math.random().toString(), emoji, x: Math.random() * 60 + 20 };
+}
+
 function JoinScreen() {
     const searchParams = useSearchParams();
     const peerId = searchParams.get("peerId");
     const dataB64 = searchParams.get("d");
 
-    const [poll, setPoll] = useState<JoinQuestion | null>(null);
+    // Set once the host advances to another question; until then the URL's poll applies.
+    const [hostPoll, setHostPoll] = useState<JoinQuestion | null>(null);
     const [selectedId, setSelectedId] = useState<string | null>(null);
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
     const [textInput, setTextInput] = useState("");
@@ -48,12 +62,15 @@ function JoinScreen() {
 
     const [voted, setVoted] = useState(false);
     const [wordSubmitted, setWordSubmitted] = useState(false);
-    const [error, setError] = useState("");
     const [submissionError, setSubmissionError] = useState("");
     const [isSubmitting, setIsSubmitting] = useState(false);
-    const [isMounted, setIsMounted] = useState(false);
     const [localEmojis, setLocalEmojis] = useState<{ id: string; emoji: string; x: number }[]>([]);
     const isSubmittingRef = useRef(false);
+
+    const isMounted = useIsClient();
+    const urlData = useMemo(() => (isMounted ? parseJoinData(dataB64) : null), [isMounted, dataB64]);
+    const poll = hostPoll ?? urlData?.poll ?? null;
+    const error = urlData?.error ?? "";
 
     const { status, sendMessage } = usePeerConnection(peerId || "", (data: unknown) => {
         const parsed = stateChangeSchema.safeParse(data);
@@ -62,7 +79,7 @@ function JoinScreen() {
         if (msg.status) setHostStatus(msg.status);
         if (msg.action === "next_question" && msg.data) {
             // The Host advanced the poll
-            setPoll({ t: 'single-choice', ...msg.data } as JoinQuestion);
+            setHostPoll({ t: 'single-choice', ...msg.data } as JoinQuestion);
             setVoted(false);
             setWordSubmitted(false);
             setSelectedId(null);
@@ -74,22 +91,6 @@ function JoinScreen() {
             isSubmittingRef.current = false;
         }
     });
-
-    useEffect(() => {
-        setIsMounted(true);
-        if (dataB64) {
-            const decoded = decodeData<unknown>(dataB64);
-            const parsed = joinQuestionSchema.safeParse(decoded);
-            if (parsed.success) {
-                // If it's an older payload without 't', default to single-choice
-                setPoll({ t: 'single-choice', ...parsed.data } as JoinQuestion);
-            } else {
-                setError("Invalid poll data.");
-            }
-        } else {
-            setError("No poll data found in URL.");
-        }
-    }, [dataB64]);
 
     if (!peerId) return <ErrorState message="Missing Host ID in URL." />;
     if (error) return <ErrorState message={error} />;
@@ -201,10 +202,9 @@ function JoinScreen() {
             body: JSON.stringify({ hostId: peerId, emoji })
         }).catch(() => { });
         // Local visual feedback regardless of PeerJS connection
-        const id = Math.random().toString();
-        const x = Math.random() * 60 + 20;
-        setLocalEmojis(prev => [...prev.slice(-10), { id, emoji, x }]);
-        setTimeout(() => setLocalEmojis(prev => prev.filter(e => e.id !== id)), 3000);
+        const localEmoji = createLocalEmoji(emoji);
+        setLocalEmojis(prev => [...prev.slice(-10), localEmoji]);
+        setTimeout(() => setLocalEmojis(prev => prev.filter(e => e.id !== localEmoji.id)), 3000);
     }
 
     const isSubmitDisabled = voted || hostStatus !== 'open' || isSubmitting ||

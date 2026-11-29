@@ -6,6 +6,7 @@ import { QRCodeSVG } from "qrcode.react";
 import { Users, Copy, CheckCircle2, AlertTriangle, EyeOff, Eye, PauseCircle, PlayCircle, StopCircle, ArrowRight, ArrowLeft, Download } from "lucide-react";
 import { usePollStore, useHistoryStore, QnaItem, limitQnaItems, sanitizeQnaText } from "@/lib/store";
 import { usePeer } from "@/hooks/usePeer";
+import { useIsClient } from "@/hooks/useIsClient";
 import { encodeData, randomId } from "@/lib/utils";
 import BarResults, { usePalette } from "@/app/components/BarResults";
 import WordBubbles from "@/app/components/WordBubbles";
@@ -36,16 +37,11 @@ export default function HostDashboard() {
     const addPastPoll = useHistoryStore(state => state.addPastPoll);
     const palette = usePalette();
 
-    const [isMounted, setIsMounted] = useState(false);
+    const isMounted = useIsClient();
+    const origin = isMounted ? window.location.origin : "";
     const [copied, setCopied] = useState(false);
-    const [origin, setOrigin] = useState("");
     const [emojis, setEmojis] = useState<{ id: string, emoji: string, x: number }[]>([]);
     const fallbackSyncInFlightRef = useRef(false);
-
-    useEffect(() => {
-        setOrigin(window.location.origin);
-        setIsMounted(true);
-    }, []);
 
     useEffect(() => {
         const handleBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -185,6 +181,19 @@ export default function HostDashboard() {
         };
     }, [hostId, isMounted, status, storedHostId, syncFallbackState]);
 
+    const handleEmoji = useCallback((emoji: string) => {
+        const id = Math.random().toString();
+        const x = Math.random() * 80 + 10; // 10% to 90% across screen
+        setEmojis(prev => [...prev.slice(-20), { id, emoji, x }]);
+        setTimeout(() => {
+            setEmojis(prev => prev.filter(e => e.id !== id));
+        }, 3000);
+    }, []);
+
+    // Use a ref so the usePeer callback always calls the latest handleEmoji
+    const handleEmojiRef = useRef(handleEmoji);
+    useEffect(() => { handleEmojiRef.current = handleEmoji; }, [handleEmoji]);
+
     // Poll emoji API every second as fallback for PeerJS
     useEffect(() => {
         if (!isMounted || storedHostId !== hostId) return;
@@ -200,19 +209,6 @@ export default function HostDashboard() {
         const interval = setInterval(poll, 1000);
         return () => clearInterval(interval);
     }, [isMounted, storedHostId, hostId]);
-
-    const handleEmoji = useCallback((emoji: string) => {
-        const id = Math.random().toString();
-        const x = Math.random() * 80 + 10; // 10% to 90% across screen
-        setEmojis(prev => [...prev.slice(-20), { id, emoji, x }]);
-        setTimeout(() => {
-            setEmojis(prev => prev.filter(e => e.id !== id));
-        }, 3000);
-    }, []);
-
-    // Use a ref so the usePeer callback always calls the latest handleEmoji
-    const handleEmojiRef = useRef(handleEmoji);
-    useEffect(() => { handleEmojiRef.current = handleEmoji; }, [handleEmoji]);
 
     const { connections, peerId, broadcast } = usePeer(hostId, (payload) => {
         if (payload.type === "VOTE") {

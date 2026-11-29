@@ -42,6 +42,11 @@ interface Bubble {
     textEl: HTMLSpanElement;
 }
 
+interface Size {
+    w: number;
+    h: number;
+}
+
 const GRAVITY = 0.5;
 const FRICTION = 0.992;
 const WALL_RESTITUTION = 0.4;
@@ -67,6 +72,7 @@ export default function WordBubbles({
     const sizeRef = useRef({ w: 0, h: 0 });
     const rafRef = useRef<number | null>(null);
     const reducedMotionRef = useRef(false);
+    const choicesRef = useRef<BubbleChoice[]>(choices);
     // Colour index is assigned once per bubble, in arrival order, so colours
     // stay stable as votes reshuffle who is biggest.
     const colorSeqRef = useRef(0);
@@ -82,14 +88,14 @@ export default function WordBubbles({
 
         const measure = () => {
             sizeRef.current = { w: el.clientWidth, h: el.clientHeight };
-            layout();
+            layout(bubblesRef.current, sizeRef.current, choicesRef.current);
         };
         measure();
         const ro = new ResizeObserver(measure);
         ro.observe(el);
 
         const step = () => {
-            simulate();
+            simulate(bubblesRef.current, sizeRef.current);
             rafRef.current = requestAnimationFrame(step);
         };
         rafRef.current = requestAnimationFrame(step);
@@ -98,10 +104,7 @@ export default function WordBubbles({
             ro.disconnect();
             if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
         };
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
-
-    const choicesRef = useRef<BubbleChoice[]>(choices);
 
     // Reconcile the bubble set whenever the words or their votes change.
     useEffect(() => {
@@ -157,134 +160,8 @@ export default function WordBubbles({
             }
         }
 
-        layout();
-        // eslint-disable-next-line react-hooks/exhaustive-deps
+        layout(bubbles, sizeRef.current, choices);
     }, [choices, palette]);
-
-    // Compute every bubble's target radius and font size. Sizes are first
-    // derived from votes and text length, then scaled down uniformly so the
-    // whole set always fits inside the container — long, sentence-length
-    // entries (e.g. questions) would otherwise overflow the bowl after a few.
-    function layout() {
-        const bubbles = bubblesRef.current;
-        const { w, h } = sizeRef.current;
-        if (bubbles.size === 0 || w === 0 || h === 0) return;
-
-        const votesById = new Map(choicesRef.current.map((c) => [c.id, c.votes]));
-        const maxVotes = Math.max(1, ...votesById.values());
-        const maxRadius = Math.max(MIN_RADIUS + 10, Math.min(w, h) * 0.42);
-
-        const sized: { b: Bubble; r: number; fontSize: number }[] = [];
-        let totalArea = 0;
-        for (const b of bubbles.values()) {
-            const weight = (votesById.get(b.id) ?? 1) / maxVotes;
-            const fontSize = 13 + weight * 22; // px
-            const r = clamp(
-                Math.max(MIN_RADIUS + weight * 46, textRadius(b.label, fontSize)),
-                MIN_RADIUS,
-                maxRadius
-            );
-            sized.push({ b, r, fontSize });
-            totalArea += Math.PI * r * r;
-        }
-
-        const scale = Math.min(1, Math.sqrt((MAX_FILL * w * h) / totalArea));
-
-        for (const { b, r, fontSize } of sized) {
-            b.targetR = r * scale;
-            b.fontSize = Math.max(9, fontSize * scale);
-            // Clamp the text to however many lines fit in the circle; anything
-            // longer is truncated with an ellipsis.
-            const lines = Math.max(1, Math.floor((b.targetR * 2 * TEXT_BOX) / (b.fontSize * LINE_HEIGHT)));
-            b.textEl.style.webkitLineClamp = String(lines);
-            b.el.style.fontSize = `${b.fontSize}px`;
-            if (!b.entered && b.y < 0) b.y = -b.targetR;
-            b.x = clamp(b.x, b.targetR, Math.max(b.targetR, w - b.targetR));
-        }
-    }
-
-    function simulate() {
-        const bubbles = bubblesRef.current;
-        if (bubbles.size === 0) return;
-        const { w, h } = sizeRef.current;
-        if (w === 0 || h === 0) return;
-
-        const list = Array.from(bubbles.values());
-
-        // Integrate: gravity, friction, movement, wall constraints.
-        for (const b of list) {
-            b.r += (b.targetR - b.r) * RADIUS_EASE;
-
-            b.vy += GRAVITY;
-            b.vx *= FRICTION;
-            b.vy *= FRICTION;
-            b.x += b.vx;
-            b.y += b.vy;
-            if (!b.entered && b.y - b.r >= 0) b.entered = true;
-            constrainToWalls(b, w, h);
-        }
-
-        // Resolve pairwise collisions over a few iterations for a stable pile.
-        for (let iter = 0; iter < COLLISION_ITERATIONS; iter++) {
-            for (let i = 0; i < list.length; i++) {
-                for (let j = i + 1; j < list.length; j++) {
-                    const a = list[i];
-                    const b = list[j];
-                    let dx = b.x - a.x;
-                    let dy = b.y - a.y;
-                    let dist = Math.hypot(dx, dy);
-                    const minDist = a.r + b.r;
-                    if (dist >= minDist) continue;
-
-                    if (dist === 0) {
-                        // Perfectly overlapping — nudge apart in a random dir.
-                        dx = Math.random() - 0.5;
-                        dy = Math.random() - 0.5;
-                        dist = Math.hypot(dx, dy) || 1;
-                    }
-
-                    const nx = dx / dist;
-                    const ny = dy / dist;
-                    const overlap = minDist - dist;
-
-                    // Split the separation by area so big bubbles shove little ones.
-                    const aMass = a.r * a.r;
-                    const bMass = b.r * b.r;
-                    const total = aMass + bMass;
-                    const aShare = bMass / total;
-                    const bShare = aMass / total;
-
-                    a.x -= nx * overlap * aShare;
-                    a.y -= ny * overlap * aShare;
-                    b.x += nx * overlap * bShare;
-                    b.y += ny * overlap * bShare;
-
-                    // Mild velocity response along the collision normal.
-                    const rvx = b.vx - a.vx;
-                    const rvy = b.vy - a.vy;
-                    const relN = rvx * nx + rvy * ny;
-                    if (relN < 0) {
-                        const impulse = -relN * 0.5;
-                        a.vx -= impulse * nx * bShare;
-                        a.vy -= impulse * ny * bShare;
-                        b.vx += impulse * nx * aShare;
-                        b.vy += impulse * ny * aShare;
-                    }
-                }
-            }
-        }
-
-        // Collisions can shove bubbles through a wall; pull them back inside.
-        for (const b of list) constrainToWalls(b, w, h);
-
-        // Write to the DOM once per frame.
-        for (const b of list) {
-            const d = b.r * 2;
-            b.el.style.width = `${d}px`;
-            b.el.style.height = `${d}px`;
-            b.el.style.transform = `translate(${b.x - b.r}px, ${b.y - b.r}px)`;
-        }
-    }
 
     return (
         <div
@@ -293,6 +170,127 @@ export default function WordBubbles({
             aria-hidden="true"
         />
     );
+}
+
+// Compute every bubble's target radius and font size. Sizes are first
+// derived from votes and text length, then scaled down uniformly so the
+// whole set always fits inside the container — long, sentence-length
+// entries (e.g. questions) would otherwise overflow the bowl after a few.
+function layout(bubbles: Map<string, Bubble>, { w, h }: Size, choices: BubbleChoice[]) {
+    if (bubbles.size === 0 || w === 0 || h === 0) return;
+
+    const votesById = new Map(choices.map((c) => [c.id, c.votes]));
+    const maxVotes = Math.max(1, ...votesById.values());
+    const maxRadius = Math.max(MIN_RADIUS + 10, Math.min(w, h) * 0.42);
+
+    const sized: { b: Bubble; r: number; fontSize: number }[] = [];
+    let totalArea = 0;
+    for (const b of bubbles.values()) {
+        const weight = (votesById.get(b.id) ?? 1) / maxVotes;
+        const fontSize = 13 + weight * 22; // px
+        const r = clamp(
+            Math.max(MIN_RADIUS + weight * 46, textRadius(b.label, fontSize)),
+            MIN_RADIUS,
+            maxRadius
+        );
+        sized.push({ b, r, fontSize });
+        totalArea += Math.PI * r * r;
+    }
+
+    const scale = Math.min(1, Math.sqrt((MAX_FILL * w * h) / totalArea));
+
+    for (const { b, r, fontSize } of sized) {
+        b.targetR = r * scale;
+        b.fontSize = Math.max(9, fontSize * scale);
+        // Clamp the text to however many lines fit in the circle; anything
+        // longer is truncated with an ellipsis.
+        const lines = Math.max(1, Math.floor((b.targetR * 2 * TEXT_BOX) / (b.fontSize * LINE_HEIGHT)));
+        b.textEl.style.webkitLineClamp = String(lines);
+        b.el.style.fontSize = `${b.fontSize}px`;
+        if (!b.entered && b.y < 0) b.y = -b.targetR;
+        b.x = clamp(b.x, b.targetR, Math.max(b.targetR, w - b.targetR));
+    }
+}
+
+function simulate(bubbles: Map<string, Bubble>, { w, h }: Size) {
+    if (bubbles.size === 0) return;
+    if (w === 0 || h === 0) return;
+
+    const list = Array.from(bubbles.values());
+
+    // Integrate: gravity, friction, movement, wall constraints.
+    for (const b of list) {
+        b.r += (b.targetR - b.r) * RADIUS_EASE;
+
+        b.vy += GRAVITY;
+        b.vx *= FRICTION;
+        b.vy *= FRICTION;
+        b.x += b.vx;
+        b.y += b.vy;
+        if (!b.entered && b.y - b.r >= 0) b.entered = true;
+        constrainToWalls(b, w, h);
+    }
+
+    // Resolve pairwise collisions over a few iterations for a stable pile.
+    for (let iter = 0; iter < COLLISION_ITERATIONS; iter++) {
+        for (let i = 0; i < list.length; i++) {
+            for (let j = i + 1; j < list.length; j++) {
+                const a = list[i];
+                const b = list[j];
+                let dx = b.x - a.x;
+                let dy = b.y - a.y;
+                let dist = Math.hypot(dx, dy);
+                const minDist = a.r + b.r;
+                if (dist >= minDist) continue;
+
+                if (dist === 0) {
+                    // Perfectly overlapping — nudge apart in a random dir.
+                    dx = Math.random() - 0.5;
+                    dy = Math.random() - 0.5;
+                    dist = Math.hypot(dx, dy) || 1;
+                }
+
+                const nx = dx / dist;
+                const ny = dy / dist;
+                const overlap = minDist - dist;
+
+                // Split the separation by area so big bubbles shove little ones.
+                const aMass = a.r * a.r;
+                const bMass = b.r * b.r;
+                const total = aMass + bMass;
+                const aShare = bMass / total;
+                const bShare = aMass / total;
+
+                a.x -= nx * overlap * aShare;
+                a.y -= ny * overlap * aShare;
+                b.x += nx * overlap * bShare;
+                b.y += ny * overlap * bShare;
+
+                // Mild velocity response along the collision normal.
+                const rvx = b.vx - a.vx;
+                const rvy = b.vy - a.vy;
+                const relN = rvx * nx + rvy * ny;
+                if (relN < 0) {
+                    const impulse = -relN * 0.5;
+                    a.vx -= impulse * nx * bShare;
+                    a.vy -= impulse * ny * bShare;
+                    b.vx += impulse * nx * aShare;
+                    b.vy += impulse * ny * aShare;
+                }
+            }
+        }
+    }
+
+    // Collisions can shove bubbles through a wall; pull them back inside.
+    for (const b of list) constrainToWalls(b, w, h);
+
+    // Write to the DOM once per frame.
+    for (const b of list) {
+        const d = b.r * 2;
+        b.el.style.width = `${d}px`;
+        b.el.style.height = `${d}px`;
+        b.el.style.transform = `translate(${b.x - b.r}px, ${b.y - b.r}px)`;
+    }
 }
 
 function createBubbleEl(label: string, color: string): { el: HTMLDivElement; textEl: HTMLSpanElement } {
