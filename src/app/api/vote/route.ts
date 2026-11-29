@@ -31,16 +31,19 @@ interface VoteGetResponse {
 const choiceIdSchema = z.string().min(1).max(100);
 const hostIdSchema = z.string().min(1).max(100);
 const voterIdSchema = z.string().min(1).max(100);
+const questionIndexSchema = z.number().int().min(0).max(999);
 
 const votePostSchema = z.object({
     hostId: hostIdSchema,
     choiceId: z.union([choiceIdSchema, z.array(choiceIdSchema).max(100)]),
     voterId: voterIdSchema,
     pollType: z.string().max(50).optional(),
+    questionIndex: questionIndexSchema.default(0),
 });
 
 const voteGetSchema = z.object({
     hostId: hostIdSchema,
+    questionIndex: z.coerce.number().pipe(questionIndexSchema).default(0),
 });
 
 type VoteGlobalStore = typeof globalThis & {
@@ -49,7 +52,7 @@ type VoteGlobalStore = typeof globalThis & {
 };
 
 // Global store using nested Maps to prevent Prototype Pollution
-// Map<hostId, PollData>
+// Map<pollKey, PollData>, with one entry per question in a session
 const voteGlobalStore = globalThis as VoteGlobalStore;
 if (!voteGlobalStore.votesStore) {
     voteGlobalStore.votesStore = new Map<string, PollData>();
@@ -61,6 +64,12 @@ const MAX_REQUESTS_PER_WINDOW = 30; // 30 votes per minute per IP
 // Bounds to prevent unbounded memory growth from unauthenticated input.
 const MAX_VOTERS_PER_POLL = 100_000;
 const MAX_CHOICES_PER_POLL = 5_000; // e.g. distinct word-cloud entries
+
+// Votes and voters are scoped to one question so neither carries into the next.
+// The numeric index comes first, so a hostId containing ":" cannot collide.
+function getPollKey(hostId: string, questionIndex: number): string {
+    return `${questionIndex}:${hostId}`;
+}
 
 /**
  * Cleans up expired polls and enforces max capacity limits
@@ -109,10 +118,11 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: 'Invalid payload format' }, { status: 400 });
         }
 
-        const { hostId, choiceId, voterId, pollType } = parsed.data;
+        const { hostId, choiceId, voterId, pollType, questionIndex } = parsed.data;
+        const pollKey = getPollKey(hostId, questionIndex);
 
         // Initialize host poll if it doesn't exist
-        if (!store.has(hostId)) {
+        if (!store.has(pollKey)) {
             // Check if we're at capacity before creating new poll
             if (store.size >= MAX_POLLS_IN_STORE) {
                 return NextResponse.json(
@@ -120,7 +130,7 @@ export async function POST(request: Request) {
                     { status: 503 }
                 );
             }
-            store.set(hostId, {
+            store.set(pollKey, {
                 votes: new Map<string, number>(),
                 voters: new Set<string>(),
                 createdAt: now,
@@ -128,11 +138,11 @@ export async function POST(request: Request) {
             });
         } else {
             // Update last accessed time for existing poll
-            const pollData = store.get(hostId)!;
+            const pollData = store.get(pollKey)!;
             pollData.lastAccessedAt = now;
         }
 
-        const pollData = store.get(hostId)!;
+        const pollData = store.get(pollKey)!;
 
         // Check if this voter has already voted (word clouds allow multiple submissions per voter)
         if (pollType !== 'word-cloud' && pollData.voters.has(voterId)) {
@@ -180,15 +190,18 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const hostIdParam = searchParams.get('hostId');
 
-    const parsed = voteGetSchema.safeParse({ hostId: hostIdParam });
+    const parsed = voteGetSchema.safeParse({
+        hostId: hostIdParam,
+        questionIndex: searchParams.get('questionIndex') ?? undefined,
+    });
 
     if (!parsed.success) {
         return NextResponse.json({ error: 'Invalid or missing hostId' }, { status: 400 });
     }
 
-    const { hostId } = parsed.data;
+    const { hostId, questionIndex } = parsed.data;
 
-    const pollData = store.get(hostId);
+    const pollData = store.get(getPollKey(hostId, questionIndex));
 
     // Update last accessed time if poll exists
     if (pollData) {

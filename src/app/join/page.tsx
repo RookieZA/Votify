@@ -18,6 +18,7 @@ const POLL_TYPES = ['single-choice', 'multiple-choice', 'word-cloud', 'ranked-ch
 const joinQuestionSchema = z.object({
     q: z.string().min(1),
     t: z.enum(POLL_TYPES).optional(),
+    n: z.number().int().min(0).optional(), // question index within the session
     c: z.array(z.object({ i: z.string(), l: z.string() })).default([]),
 });
 
@@ -31,6 +32,7 @@ const stateChangeSchema = z.object({
 interface JoinQuestion {
     q: string;
     t: PollType;
+    n?: number;
     c: { i: string; l: string }[];
 }
 
@@ -148,7 +150,8 @@ function JoinScreen() {
                     hostId: peerId,
                     choiceId: payloadContent,
                     voterId,
-                    pollType: poll.t
+                    pollType: poll.t,
+                    questionIndex: poll.n ?? 0
                 })
             });
 

@@ -107,11 +107,13 @@ export default function HostDashboard() {
                 return;
             }
 
-            const res = await fetch(`/api/vote?hostId=${hostId}`, { cache: "no-store", signal });
+            const questionIndex = usePollStore.getState().currentQuestionIndex;
+            const res = await fetch(`/api/vote?hostId=${hostId}&questionIndex=${questionIndex}`, { cache: "no-store", signal });
             if (!res.ok) return;
 
             const data: VoteSyncResponse = await res.json();
-            if (!data.votes) return;
+            // Drop the response if the host moved on while it was in flight
+            if (!data.votes || usePollStore.getState().currentQuestionIndex !== questionIndex) return;
 
             const currentChoices = usePollStore.getState().choices;
             let updated = false;
@@ -230,11 +232,12 @@ export default function HostDashboard() {
         const questionData = {
             q: question,
             t: pollType,
+            n: currentQuestionIndex,
             c: ['single-choice', 'multiple-choice', 'ranked-choice'].includes(pollType) ? choices.map(c => ({ i: c.id, l: c.label })) : []
         };
         const b64 = encodeData(questionData);
         return `${origin}/join?peerId=${hostId}&d=${b64}`;
-    }, [origin, hostId, question, choices, pollType]);
+    }, [origin, hostId, question, choices, pollType, currentQuestionIndex]);
 
     const handleCopy = () => {
         if (!joinUrl) return;
@@ -274,6 +277,7 @@ export default function HostDashboard() {
                 data: {
                     q: state.question,
                     t: state.pollType,
+                    n: state.currentQuestionIndex,
                     c: ['single-choice', 'multiple-choice', 'ranked-choice'].includes(state.pollType) ? state.choices.map(c => ({ i: c.id, l: c.label })) : []
                 }
             });

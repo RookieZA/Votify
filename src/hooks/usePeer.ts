@@ -15,6 +15,7 @@ export type PeerPayload =
 export interface JoinQuestionPayload {
     q: string;
     t: PollType;
+    n: number;
     c: { i: string; l: string }[];
 }
 
